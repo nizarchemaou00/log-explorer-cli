@@ -1,0 +1,38 @@
+[2024-03-01 08:00:01] INFO Application starting up
+[2024-03-01 08:00:02] INFO Loading configuration from /etc/app/config.yaml
+[2024-03-01 08:00:03] DEBUG Config key 'db.pool_size' = 10
+[2024-03-01 08:00:03] DEBUG Config key 'db.timeout' = 30
+[2024-03-01 08:00:04] INFO Connected to database on localhost:5432
+[2024-03-01 08:00:05] INFO Server listening on port 8080
+[2024-03-01 08:01:12] INFO GET /api/users 200 (12ms)
+[2024-03-01 08:01:15] INFO POST /api/users 201 (45ms)
+[2024-03-01 08:02:30] WARNING Slow query detected: SELECT * FROM orders (1523ms)
+[2024-03-01 08:03:00] INFO GET /api/orders 200 (1530ms)
+[2024-03-01 08:05:22] ERROR Failed to connect to cache server at redis:6379
+[2024-03-01 08:05:23] WARNING Falling back to in-memory cache
+[2024-03-01 08:10:00] INFO GET /api/products 200 (8ms)
+[2024-03-01 08:12:45] ERROR Failed to connect to cache server at redis:6379
+[2024-03-01 08:15:00] INFO Scheduled task: cleaning expired sessions
+[2024-03-01 08:15:01] INFO Removed 42 expired sessions
+[2024-03-01 08:20:33] WARNING Memory usage above 80% threshold (82.4%)
+[2024-03-01 08:25:00] ERROR Disk space critically low on /var/log (95% used)
+[2024-03-01 08:25:01] FATAL Unable to write to /var/log/app.log - disk full
+[2024-03-01 08:25:02] INFO Emergency log rotation triggered
+[2024-03-01 08:30:00] INFO Health check: OK
+[2024-03-01 08:35:10] ERROR Connection timeout to payment gateway (api.stripe.com)
+[2024-03-01 08:35:11] ERROR Retry 1/3: payment gateway unreachable
+[2024-03-01 08:35:15] ERROR Retry 2/3: payment gateway unreachable
+[2024-03-01 08:35:20] ERROR Retry 3/3: payment gateway unreachable
+[2024-03-01 08:35:21] ERROR Payment processing failed for order #1847
+[2024-03-01 08:40:00] INFO GET /api/dashboard 200 (22ms)
+[2024-03-01 08:45:00] WARNING Rate limit approaching for IP 192.168.1.100 (85/100 req/min)
+[2024-03-01 08:50:00] INFO POST /api/orders 201 (67ms)
+[2024-03-01 08:55:00] INFO GET /api/users/profile 200 (15ms)
+[2024-03-01 09:00:00] INFO Daily report generation started
+[2024-03-01 09:00:30] INFO Daily report sent to admin@company.com
+[2024-03-01 09:05:00] ERROR Failed to connect to cache server at redis:6379
+[2024-03-01 09:10:00] INFO Background job: indexing new products (batch #44)
+[2024-03-01 09:15:00] WARNING Deprecated API endpoint called: /api/v1/legacy-search
+[2024-03-01 09:20:00] INFO GET /api/products?category=electronics 200 (11ms)
+[2024-03-01 09:25:00] DEBUG Query plan for products: index scan on category_idx
+[2024-03-01 09:30:00] INFO Application metrics exported to Prometheus

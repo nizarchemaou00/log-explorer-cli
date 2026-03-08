@@ -1,0 +1,339 @@
+CHOIX TECHNIQUES - logtool
+===========================
+
+Ce document retrace les decisions prises pendant le developpement de
+logtool, un outil d'analyse de logs en C++. J'explique pourquoi j'ai
+fait certains choix plutot que d'autres, ce qui a bien marche, et ce
+que j'aurais fait differemment avec plus de temps.
+
+
+Langage et standard
+-------------------
+
+C++17. Le sujet laissait le choix entre C++17 et C++20. J'ai ecarte
+C++20 assez vite parce que le support est encore bancal selon les
+compilateurs et les plateformes. Sur le poste ou j'ai teste, Clang 18
+supporte C++20 mais pas forcement les memes features que GCC 13, et
+je ne voulais pas avoir a debugger des problemes de compatibilite qui
+n'ont rien a voir avec le projet en lui-meme.
+
+C++17 me donnait deja ce dont j'avais besoin :
+
+  - std::optional pour le retour du parser (une ligne est soit valide
+    soit pas, et optional rend ca explicite dans le type de retour au
+    lieu de jongler avec des pointeurs null ou des booleen en sortie)
+  - std::filesystem pour tester si le fichier existe avant de l'ouvrir
+  - Les structured bindings pour parcourir les maps proprement
+    (auto& [level, count] au lieu de it->first, it->second)
+
+std::format aurait ete sympa pour le formatage de la sortie console,
+mais bon, ostringstream fait le travail.
+
+
+Organisation du code
+--------------------
+
+J'ai separe le code en modules distincts assez tot dans le projet.
+Au debut je n'etais pas sur de combien de fichiers j'allais avoir
+besoin, mais la separation s'est faite naturellement :
+
+  log_entry.h         La struct LogEntry et les fonctions de conversion
+                      des niveaux de log (string <-> enum). C'est un
+                      header-only, pas besoin de .cpp.
+
+  log_parser.h/.cpp   Lit un fichier ligne par ligne et essaie de parser
+                      chaque ligne avec la regex. Deux variantes : une
+                      qui retourne un vector, une qui prend un callback
+                      pour du traitement a la volee.
+
+  filter.h/.cpp       Prend une LogEntry et dit si elle correspond aux
+                      criteres (date, niveau, mot-cle). Rien de plus.
+
+  statistics.h/.cpp   Accumule des compteurs au fur et a mesure qu'on
+                      lui donne des entrees. A la fin on appelle build()
+                      pour recuperer le resultat.
+
+  exporter.h/.cpp     Transforme des entrees ou des stats en texte CSV
+                      ou JSON. Gere l'echappement des caracteres speciaux.
+
+  cli.h/.cpp          Parse les arguments de la ligne de commande.
+
+Le principe c'est que chaque module ne connait que ce dont il a besoin.
+Le parser ne sait pas ce qu'on va faire des entrees apres. Le filtre
+ne sait pas comment les entrees ont ete parsees. Du coup on peut
+tester chaque bout separement, et si je veux modifier l'export je
+ne risque pas de casser le parsing.
+
+Est-ce que c'est un peu overkill pour un projet de cette taille ?
+Peut-etre. Mais ca se justifie pour les tests : avoir des modules
+isoles ca veut dire des tests unitaires propres qui ne dependent
+pas les uns des autres.
+
+
+Le parsing des lignes
+---------------------
+
+C'est le coeur du projet. J'ai hesite entre deux approches :
+
+1) Parsing manuel avec find() et substr() : plus performant, mais
+   verbeux. Il faut chercher le premier '[', trouver le ']', extraire
+   la date, sauter les espaces, lire le niveau, etc. Ca fait beaucoup
+   de code pour pas grand chose, et c'est facile de se planter sur un
+   cas limite (espaces en trop, tabulation au lieu d'espace...).
+
+2) std::regex : une seule expression qui capture les trois groupes
+   (timestamp, niveau, message). Beaucoup plus compact.
+
+J'ai choisi la regex. Oui, std::regex en C++ a une reputation de
+lenteur (et elle est meritee, l'implementation GCC/libstdc++ est
+basee sur du backtracking NFA et elle est vraiment lente comparee
+a PCRE ou RE2). Mais dans mon cas le pattern est simple, il n'y a
+pas de quantifieurs imbriques, donc pas de risque d'explosion
+exponentielle. Et surtout, le bottleneck d'un outil de log c'est
+le disque, pas le CPU.
+
+Un truc important : la regex est declaree en static dans le .cpp.
+Ca veut dire qu'elle est compilee une seule fois au lancement du
+programme. Si on la mettait dans la fonction parse_line() sans le
+static, elle serait recompilee a chaque appel, et la c'est vraiment
+lent.
+
+Si un jour il fallait traiter des fichiers de plusieurs millions de
+lignes et que la regex devenait le bottleneck, je basculerais sur
+du parsing manuel ou sur RE2 (la lib de Google qui garantit du
+temps lineaire). Mais pour le cas d'usage actuel c'est amplement
+suffisant.
+
+
+Les timestamps
+--------------
+
+La comparaison des dates m'a fait reflechir. J'avais deux options :
+soit convertir les timestamps en objets chrono (ou struct tm) et
+comparer des valeurs numeriques, soit comparer les chaines
+directement.
+
+J'ai opte pour la comparaison de chaines. Ca parait un peu rustre
+mais ca marche parce que le format YYYY-MM-DD HH:MM:SS a une
+propriete pratique : l'ordre alphabetique correspond a l'ordre
+chronologique. "2024-01-15" vient avant "2024-02-01" autant en
+ordre alphabetique qu'en ordre chronologique. Du coup un simple
+operateur < sur des std::string fait exactement ce qu'il faut.
+
+Ca gere aussi le cas ou l'utilisateur tape juste une date sans
+heure (--start=2024-03-01). "2024-03-01" est inferieur a
+"2024-03-01 00:00:00" en comparaison de chaines, donc toutes
+les entrees de ce jour passent le filtre. C'est un bonus gratuit.
+
+Avec chrono j'aurais eu un code plus "correct" semantiquement,
+mais aussi plus de lignes, des conversions a gerer (parsing du
+timestamp en tm, puis en time_point), et des questions de timezone
+que je n'avais pas envie d'ouvrir.
+
+
+Pourquoi pas nlohmann/json ?
+----------------------------
+
+Pour l'export JSON, j'ai ecrit le formatage a la main. Ca fait une
+trentaine de lignes dans exporter.cpp et c'est pas tres elegant,
+mais c'est simple et ca n'a pas de dependance.
+
+nlohmann/json c'est 25000+ lignes de code (header-only). C'est une
+super bibliotheque, je l'ai deja utilisee dans d'autres contextes,
+mais la tirer pour generer un JSON de 15 lignes c'est un peu
+disproportionne. En plus le sujet demandait de minimiser les
+dependances externes.
+
+J'ai quand meme fait attention a l'echappement : les guillemets,
+les backslashes, les retours a la ligne sont echappes correctement.
+Pour le CSV pareil, les champs qui contiennent des virgules ou des
+guillemets sont encadres par des double-quotes (conformement a
+RFC 4180). J'ai des tests specifiques pour verifier ca.
+
+
+Build system
+------------
+
+CMake plutot qu'un Makefile. C'est un peu plus lourd a mettre en
+place au debut (le CMakeLists.txt fait 40 lignes alors qu'un
+Makefile en ferait 15), mais ca apporte deux choses concretes :
+
+  - FetchContent pour telecharger GoogleTest automatiquement pendant
+    le cmake. Pas besoin d'installer quoi que ce soit a la main.
+  - gtest_discover_tests qui fait que ctest detecte tous les tests
+    automatiquement. Pas besoin de les lister a la main.
+
+Le projet compile aussi bien avec GCC qu'avec Clang. J'ai active
+CMAKE_EXPORT_COMPILE_COMMANDS pour que les editeurs (VSCode,
+CLion) puissent comprendre le projet.
+
+Un Makefile aurait aussi marche. Mais CMake c'est ce qu'on retrouve
+dans la quasi totalite des projets C++ open source, donc autant
+s'y habituer.
+
+
+GoogleTest
+----------
+
+Le sujet proposait Catch2 ou GoogleTest. J'ai pris GoogleTest. Pas
+de raison tres profonde - les deux se valent pour un projet de
+cette taille. GoogleTest est juste celui que je vois le plus souvent
+dans les projets que je lis (Chromium, protobuf, TensorFlow...), et
+l'integration CMake avec FetchContent + gtest_discover_tests est
+bien documentee.
+
+Catch2 a une syntaxe que certains trouvent plus lisible (REQUIRE vs
+ASSERT_TRUE), mais au final c'est surtout une question d'habitude.
+
+
+Le CLI : pourquoi --key=value
+------------------------------
+
+J'ai choisi le format --key=value (un seul argument) plutot que
+--key value (deux arguments separes). La raison principale c'est
+que c'est plus simple a parser : on cherche si l'argument commence
+par "--level=", et si oui on extrait ce qui suit le '='. Pas besoin
+de gerer l'argument suivant, pas d'ambiguite.
+
+Avec --key value il faut gerer le cas ou l'utilisateur oublie la
+valeur, ou le cas ou la valeur ressemble a un flag (--level ERROR
+--out fichier.json : est-ce que ERROR est la valeur de --level ou
+un flag inconnu ?).
+
+J'aurais pu utiliser CLI11 (bonne lib, legere, header-only) pour
+le parsing d'arguments. Mais pour 8-10 options c'est un peu comme
+utiliser un marteau-piqueur pour planter un clou. Le parsing
+manuel fait 80 lignes et fait exactement ce qu'il faut.
+
+
+Le pipeline parse -> filter -> stats
+--------------------------------------
+
+Les statistiques sont calculees sur les entrees deja filtrees. Quand
+on tape ./logtool --level=ERROR server.log, on obtient les stats
+uniquement sur les erreurs, pas les stats globales avec un filtre
+applique apres coup.
+
+C'est ce qui me semblait le plus intuitif : si je demande les erreurs,
+je veux savoir combien d'erreurs il y a et quels sont les messages les
+plus frequents. Je ne veux pas voir que le fichier contenait 10000
+lignes INFO a cote.
+
+Le nombre total d'entrees (avant filtrage) est quand meme affiche dans
+le rapport pour donner du contexte.
+
+
+Gestion des erreurs
+-------------------
+
+Tous les cas d'erreur que j'ai pu imaginer sont geres :
+
+  - Fichier inexistant -> "Error: file not found: xxx" + exit code 1
+  - Pas de fichier donne -> "Error: no input file specified"
+  - Option inconnue -> "Error: unknown option '--truc'"
+  - Niveau invalide -> "Error: unknown log level 'MACHIN'"
+  - Format inconnu -> "Error: unknown format 'xml' (use csv or json)"
+  - Lignes mal formees dans le log -> ignorees, comptabilisees, et
+    signalees a la fin si il y en a eu ("Note: 3 line(s) did not
+    match the expected format")
+
+Les erreurs vont sur stderr, le rapport va sur stdout. Ca respecte
+la convention Unix et ca permet de faire :
+  ./logtool server.log > rapport.txt
+sans que les messages d'erreur se retrouvent dans le fichier.
+
+
+Le format de log
+----------------
+
+Format attendu : [YYYY-MM-DD HH:MM:SS] LEVEL message
+
+J'ai choisi ce format parce qu'il est classique et repandu dans
+les logs applicatifs. Le timestamp entre crochets est facile a
+reperer visuellement, et le format ISO de la date rend la
+comparaison de chaines possible (cf. plus haut).
+
+J'ai ajoute le support de WARN comme alias de WARNING parce que
+c'est la convention dans pas mal de frameworks (Java/SLF4J
+utilise WARN, Python/logging utilise WARNING). C'est trois lignes
+de code et ca rend l'outil plus tolerant.
+
+Un format syslog (RFC 5424) serait plus standard mais beaucoup
+plus penible a parser (priorite entre chevrons, hostname, PID,
+structured data...). C'est un outil pedagogique, pas un parseur
+syslog industriel.
+
+
+Tests
+-----
+
+34 tests unitaires, repartis en 4 fichiers (un par module).
+Quelques trucs qui meritent d'etre mentionnes :
+
+  - Les tests du parser couvrent les cas valides mais aussi les cas
+    limites : ligne vide, ligne sans timestamp, format de date
+    incorrect, caracteres speciaux dans le message
+  - Les tests du filtre verifient chaque critere individuellement
+    puis en combinaison (date + niveau + mot-cle en meme temps)
+  - Les tests de l'exporter verifient que les caracteres speciaux
+    sont correctement echappes en CSV et JSON, et que l'ecriture
+    dans un fichier fonctionne (y compris l'echec quand le chemin
+    est invalide)
+
+Je n'ai pas vise une couverture a 100%. J'ai cible ce qui pouvait
+vraisemblablement casser : le parsing (parce que la regex peut
+rejeter des lignes valides si elle est mal ecrite), le filtrage
+(parce que les comparaisons de dates c'est toujours piege), et
+l'export (parce que l'echappement c'est le genre de truc qu'on
+croit correct jusqu'a ce qu'un message contienne un guillemet).
+
+
+Ce que je n'ai pas fait
+-----------------------
+
+Multi-threading. Le sujet le mentionne comme piste d'optimisation.
+Je ne l'ai pas implemente parce que ca n'apporte rien sur des fichiers
+de taille normale. Le traitement d'un fichier de 38 lignes prend
+0 ms. Meme un fichier de 100 000 lignes se traiterait en quelques
+centaines de millisecondes, et le cout de creation des threads +
+synchronisation boufferait une bonne partie du gain.
+
+Si je devais le faire, l'approche serait : decouper le fichier en N
+blocs (avec seekg pour trouver les frontiere de lignes), chaque
+thread a son propre StatisticsCollector, et a la fin on merge les
+resultats. Le point delicat c'est de ne pas couper une ligne en
+deux a la frontiere entre deux blocs -- il faut avancer jusqu'au
+prochain '\n' pour que chaque thread commence sur un debut de ligne.
+
+Mode temps reel (tail -f). Faisable avec inotify sur Linux, mais
+c'est un autre mode de fonctionnement complet a implementer (boucle
+d'attente, affichage dynamique). Hors scope.
+
+Support de plusieurs formats de log. Actuellement le parser est lie
+a un format precis. On pourrait le rendre generique avec un systeme
+de plugins ou un fichier de config qui definit la regex a utiliser.
+Pas fait par manque de temps, mais l'architecture le permettrait sans
+refonte majeure.
+
+
+Performances
+------------
+
+Le temps de traitement est mesure avec std::chrono::high_resolution_clock.
+Ca couvre le parsing, le filtrage et le calcul des stats (pas l'affichage
+console ni l'ecriture du fichier d'export).
+
+Sur le fichier d'exemple (38 lignes), c'est instantane (< 1 ms). Pour
+des fichiers plus gros, c'est la regex qui sera le facteur limitant. Le
+pattern que j'utilise est simple (pas de quantifieurs imbriques) donc pas
+de risque de backtracking catastrophique, mais le cout fixe par ligne de
+std::regex_match est quand meme non negligeable comparee a un sscanf ou
+un parsing manuel. En ordre de grandeur :
+
+  10 000 lignes   -> instantane
+  100 000 lignes  -> ~200-400 ms (estimé)
+  1 000 000 lignes -> quelques secondes (estimé)
+
+Je n'ai pas fait de benchmark formel la-dessus. Si les perfs devenaient
+un sujet, la premiere chose a faire serait de remplacer la regex par du
+parsing manuel -- ca donnerait facilement un facteur 5-10x.
